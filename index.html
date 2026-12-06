@@ -26,12 +26,48 @@ function calendarConfig(){if(!model.calendar)model.calendar={start:'',end:'',bre
 function calEvent(d){return calendarConfig().events?.[d]||null}
 function isNonInstructional(d){const e=calEvent(d);return !!model.noSchool?.[d]||['off','break','staff','conference','snow'].includes(e?.type)}
 function isBreakWeek(d){const cfg=calendarConfig();if(cfg.breaks.some(b=>d>=monday(b.start)&&d<=monday(b.end)))return true;const dates=Array.from({length:5},(_,i)=>addDays(d,i));return dates.every(x=>x<cfg.start||x>cfg.end||isNonInstructional(x))}
-function schoolWeeks(){const cfg=calendarConfig(),result=[];let count=0;const special=new Map(cfg.special.map(x=>[monday(x.date),x.label]));const firstNumbered=cfg.firstNumberedMonday||addDays(monday(cfg.start),7*(localDate(cfg.start).getDay()!==1?1:0));let d=monday(cfg.start);const last=monday(cfg.end);for(let n=0;d<=last&&n<65;n++,d=addDays(d,7)){const isBreak=isBreakWeek(d),opening=d<firstNumbered&&!isBreak;const specialLabel=special.get(d);const override=cfg.weekOverrides?.[d];let label;if(isBreak)label='Break';else if(opening)label='Opening Week';else if(specialLabel)label=specialLabel;else label=String(++count);if(override)label=override;result.push({start:d,end:addDays(d,4),label,break:isBreak,opening,special:!!specialLabel,index:n})}return result}
+function schoolWeeks(){
+ const cfg=calendarConfig(),result=[];let count=0;
+ const special=new Map(cfg.special.map(x=>[monday(x.date),String(x.label)]));
+ const firstNumbered=cfg.firstNumberedMonday||addDays(monday(cfg.start),7*(localDate(cfg.start).getDay()!==1?1:0));
+ let d=monday(cfg.start);const last=monday(cfg.end);
+ for(let n=0;d<=last&&n<65;n++,d=addDays(d,7)){
+  const isBreak=isBreakWeek(d),opening=d<firstNumbered&&!isBreak;
+  const override=cfg.weekOverrides?.[d];
+  // Legacy decimal headings from V5.3 also act as special weeks, without consuming a whole-number slot.
+  const legacySpecial=typeof override==='string'&&/^\d+\.\d+$/.test(override.trim())?override.trim():null;
+  const specialLabel=special.get(d)||legacySpecial;
+  let label;
+  if(isBreak)label='Break';
+  else if(opening)label='Opening Week';
+  else if(specialLabel)label=specialLabel;
+  else label=String(++count);
+  if(override&&!legacySpecial&&!special.has(d))label=override;
+  result.push({start:d,end:addDays(d,4),label,break:isBreak,opening,special:!!specialLabel,index:n});
+ }
+ return result;
+}
 function weekForDate(d){return schoolWeeks().find(w=>w.start===monday(d))}
 function weekTitle(d){const w=weekForDate(d);return w?(w.break?'School Break':w.opening&&w.label==='Opening Week'?'Opening Week':`Week ${w.label}`):'Outside school year'}
 function weekDisplay(w){return w.break?'School Break':w.label==='Opening Week'?'Opening Week':`Week ${w.label}`}
 function dayCalendarBadge(d){const e=calEvent(d),legacy=!!model.noSchool?.[d];if(!e&&!legacy)return '';const type=e?.type||(legacy?'off':'regular');const name=e?.name||calTypes[type]?.name||'No school';return `<span class="day-off-banner ${esc(type)}">${esc(name)}${isNonInstructional(d)?' · No students':''}</span>`}
-function editWeekLabel(d){const cfg=calendarConfig(),w=weekForDate(d),key=monday(d);if(!w)return;const current=cfg.weekOverrides?.[key]||'';const input=prompt(`Custom heading for ${fmt(key)} (leave blank to use automatic ${weekDisplay(w)}):`,current);if(input===null)return;const label=input.trim();if(label.length>50){alert('Keep week labels under 50 characters.');return}cfg.weekOverrides ||= {};if(label)cfg.weekOverrides[key]=label;else delete cfg.weekOverrides[key];save();render()}
+function editWeekLabel(d){
+ const cfg=calendarConfig(),w=weekForDate(d),key=monday(d);if(!w)return;
+ const existingSpecial=cfg.special.find(x=>monday(x.date)===key);
+ const current=existingSpecial?.label||cfg.weekOverrides?.[key]||'';
+ const input=prompt(`Week heading for ${fmt(key)}. Enter 10.5 or 12.2 to insert a special week and shift following numbers down. Leave blank for automatic numbering:`,current);
+ if(input===null)return;
+ const label=input.trim();
+ if(label.length>50){alert('Keep week labels under 50 characters.');return}
+ cfg.weekOverrides ||= {};
+ cfg.special=cfg.special.filter(x=>monday(x.date)!==key);
+ delete cfg.weekOverrides[key];
+ if(/^\d+\.\d+$/.test(label)){
+  if(w.break||w.opening){alert('Special numbered weeks must be instructional weeks after Opening Week.');return}
+  cfg.special.push({id:uid(),label,date:key});
+ }else if(label){cfg.weekOverrides[key]=label}
+ save();render();
+}
 function scrollWeek(d){document.getElementById('year-date-'+monday(d))?.scrollIntoView({behavior:'smooth',block:'start'})}
 const calTypes={regular:{name:'Regular school day',cls:'regular',no:false},off:{name:'Holiday / No school',cls:'off',no:true},break:{name:'School break',cls:'break',no:true},staff:{name:'Teacher workday / No students',cls:'staff',no:true},conference:{name:'Conferences / No school',cls:'conference',no:true},grading:{name:'Grading period / milestone',cls:'grading',no:false},delay:{name:'Two-hour delay',cls:'delay',no:false},snow:{name:'Snow day',cls:'snow',no:true},event:{name:'School event / modified schedule',cls:'event',no:false}};
 function calendarEditor(){
@@ -47,7 +83,7 @@ function calendarEditor(){
  <div class="cal-legend">${Object.entries(calTypes).filter(([k])=>k!=='regular').map(([k,v])=>`<span><i class="cal-dot cal-${v.cls}"></i>${esc(v.name)}</span>`).join('')}</div>
  <div class="cal-year-grid">${monthHTML}</div>
  <div class="cal-edit"><h3>Edit selected date(s)</h3><div class="cal-edit-grid"><div><label>From</label><input id="calFrom" type="date" value="${esc(picked)}"></div><div><label>Through</label><input id="calThrough" type="date" value="${esc(picked)}"></div><div><label>Day type</label><select id="calType">${Object.entries(calTypes).map(([k,v])=>`<option value="${k}">${esc(v.name)}</option>`).join('')}</select></div><div><label>Event name / notes (optional)</label><input id="calName" placeholder="e.g. Winter Break, MAP Testing"></div></div><div class="row" style="margin-top:10px"><button class="primary" id="calApply">Save selected dates</button><button id="calClear">Clear selected dates</button></div><p class="cal-range-note">Dates and notes save to Firebase. Existing plans remain on their original dates.</p></div>
- <div class="cal-edit"><h3>Special instructional week labels</h3><p class="muted small">Use these for exceptions like Week 10.5 and Week 12.2. Other weeks retain their normal sequence.</p><div class="row"><input id="specialLabel" placeholder="10.5 or 12.2"><input id="specialDate" type="date"><button id="addSpecial">Add label</button></div><div id="calSpecialList"></div></div>
+ <div class="cal-edit"><h3>Special instructional week labels</h3><p class="muted small">Use these for exceptions like Week 10.5 and Week 12.2. Special weeks do not consume a whole-number week: the next week becomes Week 11 or Week 13, respectively.</p><div class="row"><input id="specialLabel" placeholder="10.5 or 12.2"><input id="specialDate" type="date"><button id="addSpecial">Add label</button></div><div id="calSpecialList"></div></div>
  <div class="cal-edit"><div class="row between"><h3>Instructional week preview</h3><button id="calShowWeeks">Show / hide weeks</button></div><div id="calWeekPreview" class="cal-weeks hidden"></div></div>`;
  const refresh=()=>{box.querySelectorAll('[data-caldate]').forEach(b=>{const d=b.dataset.caldate,e=calEvent(d),legacy=!!model.noSchool?.[d],type=e?.type||(legacy?'off':'regular');b.className=`cal-date cal-${calTypes[type]?.cls||'regular'}${d===picked?' selected':''}${legacy&&!e?' cal-oldoff':''}${d<cfg.start||d>cfg.end?' cal-outside':''}`;b.title=`${d}: ${e?.name||calTypes[type]?.name||'School day'}`});box.querySelector('#calSpecialList').innerHTML=cfg.special.map((x,i)=>`<div class="calendar-item">Week ${esc(x.label)} · ${esc(monday(x.date))}<button data-del-special="${i}">Remove</button></div>`).join('')||'<p class="muted small">No special weeks set.</p>';box.querySelectorAll('[data-del-special]').forEach(b=>b.onclick=()=>{cfg.special.splice(Number(b.dataset.delSpecial),1);save();refresh()});if(showWeeks)box.querySelector('#calWeekPreview').innerHTML=schoolWeeks().map(w=>`<span class="cal-week-chip ${w.break?'break-week':''}">${esc(w.break?'Break':`Week ${w.label}`)} · ${esc(w.start)}</span>`).join('')};
  const select=d=>{picked=d;box.querySelector('#calFrom').value=d;box.querySelector('#calThrough').value=d;const e=calEvent(d);box.querySelector('#calType').value=e?.type||(model.noSchool?.[d]?'off':'regular');box.querySelector('#calName').value=e?.name||'';refresh()};
