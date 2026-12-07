@@ -94,7 +94,44 @@ const firebase=initializeApp(config),auth=getAuth(firebase),db=getFirestore(fire
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),uid=()=>crypto.randomUUID(),today=()=>dateStr(new Date()),localDate=d=>new Date(d+'T12:00:00'),dateStr=d=>{const x=new Date(d);return [x.getFullYear(),String(x.getMonth()+1).padStart(2,'0'),String(x.getDate()).padStart(2,'0')].join('-')},addDays=(d,n)=>{const x=localDate(d);x.setDate(x.getDate()+n);return dateStr(x)},monday=d=>{let x=localDate(d);x.setDate(x.getDate()-((x.getDay()+6)%7));return dateStr(x)},fmt=d=>localDate(d).toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'}),courseList=['Math 7','ACC Math'];
 const initial=()=>({year:'2026–2027',courses:courseList,plans:{},chapters:[],lessons:[],assignments:[],noSchool:{},calendar:{start:'2026-08-17',end:'2027-06-04',breaks:[],special:[]},settings:{periods:[{name:'Period 1',course:'ACC Math',start:'08:00',end:'08:45'},{name:'Period 3',course:'Math 7',start:'09:40',end:'10:25'},{name:'Period 6',course:'Math 7',start:'12:20',end:'13:05'},{name:'Period 7',course:'Math 7',start:'13:10',end:'13:55'}],theme:'winter'},progress:{}});
 const status=(msg,bad=false)=>{$('status').textContent=msg;$('status').className='notice'+(bad?' error':'')};const ref=()=>doc(db,'workspaces',user.uid);let saving=Promise.resolve();const pdfCache=new Map();async function getPdf(url){if(!pdfCache.has(url))pdfCache.set(url,(async()=>{const resolved=url.startsWith("drive-app://")?await loadDrivePdf(url.slice("drive-app://".length)):url;return pdfjsLib.getDocument({url:resolved}).promise})().catch(e=>{pdfCache.delete(url);throw e}));return pdfCache.get(url)}
-async function drawPdfSlide(slide){const cv=$('pdfBackground');if(!cv||!slide||slide.type!=='pdf')return;try{const pdf=await getPdf(slide.pdfUrl);const page=await pdf.getPage(slide.pdfPage);if(!cv.isConnected||slideId!==slide.id)return;const holder=cv.parentElement;const r=holder.getBoundingClientRect();const raw=page.getViewport({scale:1});const scale=Math.min(r.width/raw.width,r.height/raw.height);const vp=page.getViewport({scale:scale*devicePixelRatio});cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);cv.style.width=vp.width/devicePixelRatio+'px';cv.style.height=vp.height/devicePixelRatio+'px';cv.style.left=(r.width-vp.width/devicePixelRatio)/2+'px';cv.style.top=(r.height-vp.height/devicePixelRatio)/2+'px';await page.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise}catch(e){status('PDF page could not load: '+e.message,true)}}
+// Render each PDF request into a private canvas. PDF.js must never render concurrently
+// into the visible canvas. Generation numbers discard stale results after navigation/resize.
+const pdfRenderGeneration=new WeakMap();
+async function drawPdfSlide(slide){
+ const cv=$('pdfBackground');
+ if(!cv||!slide||slide.type!=='pdf')return;
+ const generation=(pdfRenderGeneration.get(cv)||0)+1;
+ pdfRenderGeneration.set(cv,generation);
+ const current=()=>cv.isConnected&&slideId===slide.id&&pdfRenderGeneration.get(cv)===generation;
+ try{
+  const pdf=await getPdf(slide.pdfUrl);
+  const page=await pdf.getPage(slide.pdfPage);
+  if(!current())return;
+  const holder=cv.parentElement,box=holder.getBoundingClientRect();
+  if(!box.width||!box.height)return;
+  const raw=page.getViewport({scale:1});
+  const scale=Math.min(box.width/raw.width,box.height/raw.height);
+  const dpr=Math.min(window.devicePixelRatio||1,3);
+  const viewport=page.getViewport({scale:scale*dpr});
+  const buffer=document.createElement('canvas');
+  buffer.width=Math.max(1,Math.ceil(viewport.width));
+  buffer.height=Math.max(1,Math.ceil(viewport.height));
+  const bufferCtx=buffer.getContext('2d');
+  // A fresh context starts with the identity transform, including after a canceled render.
+  bufferCtx.setTransform(1,0,0,1,0,0);
+  await page.render({canvasContext:bufferCtx,viewport}).promise;
+  if(!current())return;
+  cv.width=buffer.width;cv.height=buffer.height;
+  cv.style.width=(viewport.width/dpr)+'px';
+  cv.style.height=(viewport.height/dpr)+'px';
+  cv.style.left=(box.width-viewport.width/dpr)/2+'px';
+  cv.style.top=(box.height-viewport.height/dpr)/2+'px';
+  const visibleCtx=cv.getContext('2d');
+  visibleCtx.setTransform(1,0,0,1,0,0);
+  visibleCtx.clearRect(0,0,cv.width,cv.height);
+  visibleCtx.drawImage(buffer,0,0);
+ }catch(e){if(current())status('PDF page could not load: '+e.message,true)}
+}
 function save(){if(!user||!model)return;const data=structuredClone(model);if(new Blob([JSON.stringify(data)]).size>800000){status('Workspace is approaching the Firestore size limit. Export a backup before adding more content; this update does not migrate storage yet.',true);return;}status('Saving changes…');saving=saving.catch(()=>{}).then(()=>setDoc(ref(),{data,updatedAt:serverTimestamp()})).then(()=>status('✓ All changes saved')).catch(e=>status('Save failed: '+e.message,true));}
 function validDocUrl(raw){try{const u=new URL(String(raw).trim());return u.protocol==='https:'||u.protocol==='http:'?u.href:null}catch{return null}}function normalizedDocs(p){return Array.isArray(p.documents)?p.documents:[]}function docChips(docs){return docs.length?`<div class="doc-list">${docs.map(x=>{const url=validDocUrl(x.url);return url?`<a class="doc-chip" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="Open ${esc(x.name||'Document')}">📄 ${esc(x.name||'Document')} ↗</a>`:''}).join('')}</div>`:''}function dayDocs(p){return docChips(normalizedDocs(p))}const chapterPalette=['#3B82F6','#A855F7','#22C55E','#F97316','#EC4899','#14B8A6','#EF4444','#EAB308'];
 function chapterColor(id){const ch=model.chapters.find(x=>x.id===id);const c=ch?.color;return typeof c==='string'&&/^#[0-9a-fA-F]{6}$/.test(c)?c:'#94A3B8'}
@@ -256,12 +293,13 @@ function renderTeachingPresentation(){
  $('present').innerHTML=`<div class="teach-sheet-shell" id="teachShell"><div class="teach-sheet" id="slideSurface">${s.type==='pdf'?'<canvas class="pdf-page" id="pdfBackground"></canvas>':`<div class="teach-text">${esc(s.text||'')}</div>`}<canvas id="ink"></canvas></div></div><div class="teach-tools"><div class="tool-group"><button id="teachInkToggle" class="${teachingInkEnabled?'active-tool':''}">✎ Pen</button>${colorButtons}<button id="teachUndo">↶ Undo</button><button id="teachClear" title="Clear writing for this period">Erase All</button></div><div class="tool-group"><button id="teachPrev" ${idx===0?'disabled':''}>←</button><span class="small">${idx+1} / ${ch.slides.length}</span><button id="teachNext" ${idx===ch.slides.length-1?'disabled':''}>→</button><button id="teachHome">⌂ Agenda</button><select id="teachPeriod" aria-label="Class period">${actualPeriods.filter(p=>p.course===ch.course).map(p=>`<option value="${esc(p.name)}" ${p.name===activePeriod?'selected':''}>${esc(p.name)}</option>`).join('')}</select><button id="teachFullscreen">${document.fullscreenElement?'Exit Full Screen':'Full Screen'}</button><button id="teachEditor" title="Return to editing">Edit</button></div></div>`;
  const shell=$('teachShell'),surface=$('slideSurface'),canvas=$('ink'),ctx=canvas.getContext('2d');
  const inkKey=()=>ch.id+'|'+s.id+'|'+activePeriod;
- let current=null,resizeObserver=null;
+ let current=null,resizeObserver=null,fitGeneration=0;
  const fit=async()=>{
+   const thisFit=++fitGeneration;
    if(!surface.isConnected)return;
    let ratio=16/9;
    if(s.type==='pdf')try{const pdf=await getPdf(s.pdfUrl),page=await pdf.getPage(s.pdfPage),vp=page.getViewport({scale:1});ratio=vp.width/vp.height}catch(e){status('PDF could not load: '+e.message,true)}
-   if(!surface.isConnected||slideId!==s.id)return;
+   if(!surface.isConnected||slideId!==s.id||thisFit!==fitGeneration)return;
    const bounds=shell.getBoundingClientRect();if(!bounds.width||!bounds.height)return;
    const w=Math.max(1,Math.min(bounds.width-12,(bounds.height-12)*ratio));
    surface.style.width=w+'px';surface.style.height=w/ratio+'px';
