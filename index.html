@@ -143,16 +143,23 @@ function localInk(k){try{const x=JSON.parse(localStorage.getItem(inkLocalKey(k))
 // Keep the existing [x,y] format in the drawing engine and local recovery.
 // Firestore does not permit arrays nested inside arrays; encode points as maps.
 function inkToFirestore(lines){
- return (Array.isArray(lines)?lines:[]).map(stroke=>(Array.isArray(stroke)?stroke:[]).map(point=>({
-  x:Number(Array.isArray(point)?point[0]:point?.x)||0,
-  y:Number(Array.isArray(point)?point[1]:point?.y)||0
- })));
+ // Firestore rejects arrays directly inside arrays. Each stroke is a map,
+ // and its points are maps inside an array (not an array of arrays).
+ return (Array.isArray(lines)?lines:[]).map(stroke=>({
+  points:(Array.isArray(stroke)?stroke:(Array.isArray(stroke?.points)?stroke.points:[])).map(point=>({
+   x:Number(Array.isArray(point)?point[0]:point?.x)||0,
+   y:Number(Array.isArray(point)?point[1]:point?.y)||0
+  }))
+ }));
 }
 function inkFromFirestore(lines){
- return (Array.isArray(lines)?lines:[]).map(stroke=>(Array.isArray(stroke)?stroke:[]).map(point=>[
-  Number(Array.isArray(point)?point[0]:point?.x)||0,
-  Number(Array.isArray(point)?point[1]:point?.y)||0
- ]));
+ // Read both old local recovery arrays and new Firestore stroke maps.
+ return (Array.isArray(lines)?lines:[]).map(stroke=>
+  (Array.isArray(stroke)?stroke:(Array.isArray(stroke?.points)?stroke.points:[])).map(point=>[
+   Number(Array.isArray(point)?point[0]:point?.x)||0,
+   Number(Array.isArray(point)?point[1]:point?.y)||0
+  ])
+ );
 }
 
 async function loadInk(k){
