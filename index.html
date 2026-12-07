@@ -140,12 +140,27 @@ const inkRef=k=>doc(db,'workspaces',user.uid,'ink',inkDocumentKey(k));
 const inkLocalKey=k=>'classroom-hub-ink:'+user.uid+':'+inkDocumentKey(k);
 function inkStatus(message,bad=false){const el=$('inkSaveStatus');if(el){el.textContent=message;el.style.color=bad?'#b42318':'#476b7e'} }
 function localInk(k){try{const x=JSON.parse(localStorage.getItem(inkLocalKey(k))||'null');return x&&Array.isArray(x.strokes)?x:null}catch{return null}}
+// Keep the existing [x,y] format in the drawing engine and local recovery.
+// Firestore does not permit arrays nested inside arrays; encode points as maps.
+function inkToFirestore(lines){
+ return (Array.isArray(lines)?lines:[]).map(stroke=>(Array.isArray(stroke)?stroke:[]).map(point=>({
+  x:Number(Array.isArray(point)?point[0]:point?.x)||0,
+  y:Number(Array.isArray(point)?point[1]:point?.y)||0
+ })));
+}
+function inkFromFirestore(lines){
+ return (Array.isArray(lines)?lines:[]).map(stroke=>(Array.isArray(stroke)?stroke:[]).map(point=>[
+  Number(Array.isArray(point)?point[0]:point?.x)||0,
+  Number(Array.isArray(point)?point[1]:point?.y)||0
+ ]));
+}
+
 async function loadInk(k){
  if(inkLoaded.has(k))return inkMemory.get(k)||[];
  const draft=localInk(k);
  // Show a recoverable local draft immediately while the cloud version loads.
- if(draft){inkMemory.set(k,draft.strokes);inkStatus('Local writing recovered · checking cloud…')}
- else if(Array.isArray(model.progress[k]))inkMemory.set(k,structuredClone(model.progress[k]));
+ if(draft){inkMemory.set(k,inkFromFirestore(draft.strokes));inkStatus('Local writing recovered · checking cloud…')}
+ else if(Array.isArray(model.progress[k]))inkMemory.set(k,inkFromFirestore(model.progress[k]));
  else inkMemory.set(k,[]);
  inkLoaded.add(k);
  try{
@@ -155,22 +170,22 @@ async function loadInk(k){
    // Never overwrite strokes added while the cloud request was in flight.
    inkStatus('Saving new writing…');
   }else if(draft && (!remote || (draft.revision||0)>(remote.revision||0))){
-   await persistInk(k,draft.strokes,draft.revision);
+   await persistInk(k,inkFromFirestore(draft.strokes),draft.revision);
   }else if(remote&&Array.isArray(remote.strokes)){
-   inkMemory.set(k,remote.strokes);
+   inkMemory.set(k,inkFromFirestore(remote.strokes));
    try{localStorage.removeItem(inkLocalKey(k))}catch{}
   }else if(inkMemory.get(k).length){
    // Migrate older workspace ink without discarding the original record.
    await persistInk(k,inkMemory.get(k),Date.now());
   }
-  inkStatus('✓ Writing loaded');
+  if(!draft && !inkPending.has(k))inkStatus('✓ Writing loaded');
  }catch(e){inkStatus('Cloud writing unavailable · local copy kept: '+e.message,true)}
  return inkMemory.get(k)||[];
 }
 function persistInk(k,lines,revision){
  const previous=inkQueues.get(k)||Promise.resolve();
  const task=previous.catch(()=>{}).then(async()=>{
-  await setDoc(inkRef(k),{strokes:structuredClone(lines),revision,updatedAt:serverTimestamp()});
+  await setDoc(inkRef(k),{strokes:inkToFirestore(lines),revision,updatedAt:serverTimestamp()});
   const local=localInk(k);
   if(local && local.revision<=revision)try{localStorage.removeItem(inkLocalKey(k))}catch{}
   if(!localInk(k)){inkPending.delete(k);inkStatus('✓ Writing saved to cloud')}else inkStatus('Saving newer writing…');
