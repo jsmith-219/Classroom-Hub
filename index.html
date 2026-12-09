@@ -370,17 +370,43 @@ function agendaSuggestions(d,c){const p=plan(d,c);const lessons=(p.lessonIds||[]
 function periodProgressKey(ch){return 'resume|'+activePeriod+'|'+ch.id}
 function saveResume(){const ch=model.chapters.find(x=>x.id===chapterId);if(ch&&slideId){model.progress[periodProgressKey(ch)]=slideId;save()}}
 function syncFullscreenButtons(){
- document.querySelectorAll('#teachFullscreen').forEach(b=>{b.textContent=document.fullscreenElement?'Exit Full Screen':'Full Screen';b.setAttribute('aria-pressed',String(!!document.fullscreenElement))});
+ const fullscreen=!!document.fullscreenElement;
+ document.querySelectorAll('#teachFullscreen').forEach(b=>{
+  b.textContent=fullscreen?'Exit Full Screen':'Full Screen';
+  b.setAttribute('aria-pressed',String(fullscreen));
+  b.setAttribute('aria-label',fullscreen?'Exit full screen':'Enter full screen');
+ });
 }
+// Keep teaching navigation bound to the document, not a toolbar that is replaced
+// whenever a slide or agenda is rendered. Capture handles the click before any
+// per-view listener or PDF overlay can interrupt the navigation.
+document.addEventListener('click',event=>{
+ const button=event.target.closest?.('button');
+ if(!button||!button.isConnected)return;
+ if(button.id==='teachFullscreen'){
+  event.preventDefault();event.stopImmediatePropagation();
+  // Call requestFullscreen / exitFullscreen immediately within this click gesture.
+  void setTeachingFullscreen(!document.fullscreenElement);
+ }else if(button.id==='teachHome'||button.id==='teachAgenda'){
+  event.preventDefault();event.stopImmediatePropagation();
+  teachingMode=false;
+  if(!selectedDay)selectedDay=today();
+  selectedCourse=periodCourse(activePeriod);
+  show('agenda');
+ }else if(button.id==='backAgenda'){
+  event.preventDefault();event.stopImmediatePropagation();
+  teachingMode=false;show('agenda');
+ }
+},true);
 async function setTeachingFullscreen(on){
  try{
   if(on){if(!document.fullscreenElement){await $('app').requestFullscreen({navigationUI:'hide'})}}
   else if(document.fullscreenElement){await document.exitFullscreen()}
   syncFullscreenButtons();
   if(tab==='present'&&teachingMode)window.dispatchEvent(new Event('resize'));
- }catch(e){status('Fullscreen change failed: '+e.message+'. You can also press Esc.',true);syncFullscreenButtons()}
+ }catch(e){status('Fullscreen change failed: '+e.message+'. You can also press Esc.',true);syncFullscreenButtons();alert('Full-screen change failed: '+e.message+'\nYou can also use Esc to exit browser full screen.')}
 }
-document.addEventListener('fullscreenchange',()=>{syncFullscreenButtons();if(tab==='present'&&teachingMode)window.dispatchEvent(new Event('resize'))});
+document.addEventListener('fullscreenchange',()=>{syncFullscreenButtons();if(tab==='present'&&teachingMode)requestAnimationFrame(()=>window.dispatchEvent(new Event('resize')))});
 document.addEventListener('fullscreenerror',()=>status('Browser could not enter fullscreen. Try again from the presentation.',true));
 function teachingToolbar(where){return `<div class="teaching-toolbar ${where==='agenda'?'on-agenda':'on-presentation'}"><div class="row"><button id="teachAgenda">⌂ Agenda</button><button id="editAgenda" class="edit-agenda-tool">Edit Agenda</button><button class="primary" id="teachToday">Start Today's Slide →</button><button id="teachResume">Resume ${esc(activePeriod)} →</button></div><div class="row">${periodPicker().replace('id="teachingPeriod"','id="teachingToolbarPeriod"')}<button id="teachFullscreen">${document.fullscreenElement?'Exit Full Screen':'Full Screen'}</button></div></div>`}
 function wireTeachingToolbar(){const a=$('teachAgenda'),t=$('teachToday'),r=$('teachResume'),f=$('teachFullscreen'),p=$('teachingToolbarPeriod');if(a)a.onclick=()=>{teachingMode=false;show('agenda')};if(t)t.onclick=()=>openTeachingSlide('today');if(r)r.onclick=()=>openTeachingSlide('resume');if(f)f.onclick=()=>setTeachingFullscreen(!document.fullscreenElement);if(p)p.onchange=()=>{activePeriod=p.value;selectedCourse=periodCourse(activePeriod);teachingMode=false;show('agenda')}}
